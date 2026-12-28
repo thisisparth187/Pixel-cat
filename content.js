@@ -41,16 +41,21 @@ applyCfg(cfg);
 sprite.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
   e.preventDefault(); sprite.setPointerCapture(e.pointerId);
-  drag = { ox: e.clientX - x, oy: e.clientY - y }; falling = null;
+  drag = { ox: e.clientX - x, oy: e.clientY - y, lx: e.clientX, ly: e.clientY, lt: performance.now(), vx: 0, vy: 0 }; falling = null;
 });
 sprite.addEventListener('pointermove', e => {
   if (!drag) return;
   const vw = host.clientWidth, gy = host.clientHeight - dh + foot();
-  x = clamp(e.clientX - drag.ox, -dw * .3, vw - dw * .7); y = clamp(e.clientY - drag.oy, 0, gy); vx = e.movementX;
+  x = clamp(e.clientX - drag.ox, -dw * .3, vw - dw * .7); y = clamp(e.clientY - drag.oy, 0, gy);
+ const dt = Math.max(1, performance.now() - drag.lt);
+ drag.vx = drag.vx * .65 + (e.clientX - drag.lx) / dt * 16 * .35; // px per frame, smoothed
+ drag.vy = drag.vy * .65 + (e.clientY - drag.ly) / dt * 16 * .35;
+ drag.lx = e.clientX; drag.ly = e.clientY; drag.lt = performance.now(); vx = drag.vx;
 });
 function release() {
   if (!drag) return; drag = null;
-  xf = (x + dw / 2) / host.clientWidth; falling = { vy: 0 };
+  xf = (x + dw / 2) / host.clientWidth;
+ falling = { vx: clamp(drag.vx, -30, 30), vy: clamp(drag.vy, -26, 26) }; // fling it
 }
 sprite.addEventListener('pointerup', release); sprite.addEventListener('pointercancel', release);
 sprite.addEventListener('dblclick', () => { setM('happy', 1200); say('Mrrp' + nm() + '!'); });
@@ -90,18 +95,27 @@ function frame() {
     const vw = host.clientWidth, gy = host.clientHeight - dh + foot();
     if (!drag && !falling) { x = clamp(xf * vw - dw / 2, -dw * .3, vw - dw * .7); y = gy; } // resting: follows window resizes
     if (falling) {
-      falling.vy += .9; y = Math.min(gy, y + falling.vy);
-      if (y >= gy) { if (falling.vy > 8) { sy = .8; vsy = 0; } falling = null; try { chrome.storage.local.set({ xf }); } catch {} }
+      falling.vy += .9; x += falling.vx; y += falling.vy;
+      const minX = -dw * .3, maxX = vw - dw * .7;
+      if (x < minX || x > maxX) { x = clamp(x, minX, maxX); falling.vx *= -.55; sy = .85; vsy = 0; } // wall bounce
+      if (y >= gy) {
+        y = gy;
+        if (falling.vy > 7) { falling.vy *= -.42; falling.vx *= .72; sy = .72; vsy = 0; } // floor bounce + squash
+        else if (Math.abs(falling.vx) > 2) { falling.vy = 0; falling.vx *= .8; } // skid to a stop
+        else { falling = null; xf = (x + dw / 2) / vw; try { chrome.storage.local.set({ xf }); } catch {} }
+      }
     }
     cat.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
     const r = cv.getBoundingClientRect();
     look.x = clamp((mouse.x - (r.left + r.width / 2)) / 160, -1, 1); look.y = clamp((mouse.y - (r.top + r.height * .45)) / 160, -1, 1);
+    if (!drag && now() - mouse.t > 4000) { look.x = Math.sin(now() / 1300); look.y = Math.sin(now() / 2100) * .5; } // idle glance around
     mouse.v *= Math.pow(.98, dt / 16);
     if (!on('scroll')) paper = Math.max(0, paper - dt * .012);
     petAmt = Math.max(0, petAmt - dt * .08);
-    const lifted = drag ? 1.1 + Math.min(.4, mouse.v * .12) : 1;
+    const lifted = drag ? 1.05 + Math.min(.4, Math.hypot(drag.vx, drag.vy) * .012) : 1;
     vsy += (lifted - sy) * .3; vsy *= .7; sy += vsy;
-    const trot = drag ? clamp(vx * .9, -22, 22) : 0; vrot += (trot - rot) * .25; vrot *= .7; rot += vrot; vx *= .85;
+    const trot = drag ? clamp(vx * .9, -22, 22) : falling ? clamp(falling.vx * 1.4, -34, 34) : 0;
+    vrot += (trot - rot) * .25; vrot *= .7; rot += vrot; vx *= .85;
     sf += ((on('stretch') ? 1.5 : 1) - sf) * .12;
     sprite.style.transform = `rotate(${rot}deg) scale(${(1 / Math.sqrt(sy) * sf).toFixed(3)},${(sf * sy).toFixed(3)})`;
     draw(t);
